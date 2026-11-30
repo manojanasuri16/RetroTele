@@ -312,20 +312,18 @@ if [ -f native/tgvideo.exe ] && [ -f native/tgvdisp.pyd ]; then
   echo "built dist/RetroTele-videomirror.sis"
 fi
 
-# THE package: dist/RetroTele.sis = RetroTele + the Python for S60 1.4.5 runtime + Nokia's VoIP
-# Audio Services, merged by ensymble mergesis (each embedded package keeps its own UID, version
-# and signatures; the installer skips an embedded package that is already installed in the same
-# version). This one file goes on the card and into releases. The embedded components belong to
-# their owners (Python for S60: Nokia, Apache 2.0; VoIP Audio Services: Nokia, from the S60 3rd
-# FP2 API Plug-In Pack) and are included for convenience; they are removed if a rights holder
-# asks. Not bundled: PythonScriptShell (not needed by an app built with py2sis). dist/ is
-# git-ignored: release files are uploaded with gh, never committed.
-PYS60_SIS=${PYS60_SIS:-$(cd .. && pwd)/phone-installs/PythonForS60_1_4_5_3rdEd.sis}
+# THE package: dist/RetroTele.sis = RetroTele + Nokia's VoIP Audio Services, merged by ensymble
+# mergesis (the embedded package keeps its own UID, version and signatures; the installer skips it
+# if the same version is already installed). The Python for S60 1.4.5 runtime is NOT bundled any
+# more (from 0.19.4): install it first from https://manojanasuri16.github.io/RetroArchive/sdks/pys60-runtime/
+# py2sis declares a dependency on it (0x2000b1a0, >= 1.4.0), so the installer warns if it is
+# missing. VoIP Audio Services belongs to Nokia (S60 3rd FP2 API Plug-In Pack) and is included for
+# convenience; it is removed if a rights holder asks. dist/ is git-ignored: release files are
+# uploaded with gh, never committed.
 VOIP_SIS=${VOIP_SIS:-$(cd .. && pwd)/../symbian-sdk/apipack/x/voip/InstallToDevice/VoIPAudioSrvc_3132_0x10207b9e.SISX}
-[ -f "$PYS60_SIS" ] || { echo "missing $PYS60_SIS (Python for S60 1.4.5 runtime, set PYS60_SIS)"; exit 1; }
 [ -f "$VOIP_SIS" ] || { echo "missing $VOIP_SIS (VoIP Audio Services, set VOIP_SIS)"; exit 1; }
 $PY $ENS mergesis --cert=cert/retrotele_cert.pem --privkey=cert/retrotele_key.pem \
-  dist/RetroTele-app-only.sis "$PYS60_SIS" "$VOIP_SIS" dist/RetroTele.sis </dev/null >build/mergesis.log 2>&1 ||
+  dist/RetroTele-app-only.sis "$VOIP_SIS" dist/RetroTele.sis </dev/null >build/mergesis.log 2>&1 ||
   { cat build/mergesis.log; exit 1; }
-echo "built dist/RetroTele.sis (app + Python for S60 runtime + VoIP Audio Services):"
+echo "built dist/RetroTele.sis (app + VoIP Audio Services; needs Python for S60 1.4.5 installed):"
 $PY ../tools/sisinfo.py dist/RetroTele.sis
