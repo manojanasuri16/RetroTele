@@ -11,7 +11,7 @@ import sys
 import appuifw
 import e32
 
-VERSION = u"0.19.4"  # single source of truth: build_sis.sh reads this
+VERSION = u"0.22.0"  # single source of truth: build_sis.sh reads this
 APP = u"RetroTele"
 
 _LOGFILE = None
@@ -63,7 +63,12 @@ def show_crash(where):
 
 
 boot_log("")
-boot_log("========== RetroTele started, python " + sys.version.split(" ")[0])
+boot_log("========== RetroTele started " + str(VERSION) + ", python " + sys.version.split(" ")[0])
+try:
+    import sysinfo
+    boot_log("device: sw %s, screen %s" % (sysinfo.sw_version(), sysinfo.display_pixels()))
+except:
+    boot_log("device: sysinfo unavailable")
 
 import os
 import time
@@ -672,7 +677,10 @@ class App:
         if tgcrypto.NATIVE:
             default = "1"
         self.client.verify = self.cfg.get("verify", default) == "1"
-        self.client.set_call_version("2.7.7")      # works with official apps
+        self.client.set_call_version("auto")       # 7.0.0 or 2.7.7, whichever the server picks
+        if os.path.exists(self.client.V7_FLAG):
+            self.client.set_call_version("7.0.0")  # test: offer 7.0.0 only
+        boot_log("call version %s" % self.client.call_mode)
         boot_log("native crypto: %d, full check: %d" % (tgcrypto.NATIVE, self.client.verify))
         self.status(u"Connecting...")
         self.client.start()
@@ -2678,7 +2686,14 @@ class App:
             iap = int(self.cfg.get("apid") or 0)
         except:
             iap = 0
-        if self.client.call_version == "2.7.7":
+        if self.client.call_version == "7.0.0":
+            # docs/CALL-V7-SPEC.md: the helper does JSON signalling, ICE, DTLS and SRTP itself
+            self.log("call 7.0.0: starting the helper in v7 mode (out=%d, %d connections)" % (
+                cs["out"], len(cs["conns"])))
+            ok = ca.start_relay_v7(cs["kb"], cs["out"], cs["conns"], self.audio_changed, iap,
+                                   self.audio_signal)
+            ca.on_event = self.audio_event
+        elif self.client.call_version == "2.7.7":
             ok = ca.start_relay277(cs["kb"], cs["out"], cs["conns"], self.audio_changed, iap,
                                    self.audio_signal)
         else:
@@ -2698,7 +2713,9 @@ class App:
                 ca.set_rx(1)
             except:
                 self.log("set_rx: " + err_text())
-        if self.client.call_version == "2.7.7":
+        if self.client.call_version in ("2.7.7", "7.0.0"):
+            if early:
+                self.log("call: %d early signalling blob(s) handed to the helper" % len(early))
             for sid, d in early:
                 if sid == cs["id"]:
                     ca.send_signaling(d)
@@ -2707,10 +2724,20 @@ class App:
         self.call_changed()
 
     def audio_signal(self, data):
-        """The 2.7.7 helper has a signalling blob for the peer."""
+        """The 2.7.7 / 7.0.0 helper has a signalling blob for the peer."""
         cs = self.client.cs
         if cs is not None and cs["state"] != "ended":
+            if self.client.call_version == "7.0.0" and cs.get("kb"):
+                try:
+                    import v7probe
+                    self.log("sent " + v7probe.describe(cs["kb"], data))
+                except:
+                    self.log("v7 signal out: decode failed " + err_text())
             self.client.send_signaling(cs, data)
+
+    def audio_event(self, text):
+        """A 7.0.0 session event from the helper (signalling, ICE, DTLS, SRTP)."""
+        self.log("v7: " + text)
 
     def call_signaling(self, data):
         """updatePhoneCallSignalingData for the current call."""

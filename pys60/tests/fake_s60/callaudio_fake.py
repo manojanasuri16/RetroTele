@@ -31,6 +31,8 @@ class CallAudio:
         self.route_raises = 0
         self.bt_links = -1
         self.route_user = 0
+        self.on_event = None
+        self.ver = "277"
         CallAudio.instances.append(self)
 
     def start_relay(self, key, is_outgoing, connections, on_state, iap=0):
@@ -47,6 +49,11 @@ class CallAudio:
         self.signals = []
         self.running = 1
         return 1
+
+    def start_relay_v7(self, key, is_outgoing, connections, on_state, iap=0, on_signal=None):
+        r = self.start_relay277(key, is_outgoing, connections, on_state, iap, on_signal)
+        self.ver = "700"
+        return r
 
     def send_signaling(self, data):
         self.signals.append(data)

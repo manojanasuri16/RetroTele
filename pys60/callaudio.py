@@ -75,6 +75,8 @@ class CallAudio:
         self.on_info = None
         self.sent_init = 0
         self.armed = 0
+        self.on_event = None      # on_event(text): a helper session log line (7.0.0 calls)
+        self.ver = "277"
         self.v277 = 0
         self.on_signal = None
         self.helper_ready = 0
@@ -163,14 +165,15 @@ class CallAudio:
             return 0
         return 1
 
-    def relay_config277(self, key, is_outgoing, connections, rnd):
-        """Text for the v277 helper: ver=277, out=, key=, rnd= and one
+    def relay_config277(self, key, is_outgoing, connections, rnd, ver="277"):
+        """Text for the v277 helper: ver=277 (or ver=700: Telegram call
+        library 7.0.0, DTLS-SRTP), out=, key=, rnd= and one
         c=<id>,<ip>,<port>,<tag hex or empty>,<tcp>,<webrtc> line per
         phoneConnection / phoneConnectionWebrtc (up to 8). Returns (text, count)."""
         out = "0"
         if is_outgoing:
             out = "1"
-        lines = ["ver=277", "out=" + out, "key=" + binascii.hexlify(key),
+        lines = ["ver=" + ver, "out=" + out, "key=" + binascii.hexlify(key),
                  "rnd=" + binascii.hexlify(rnd)]
         n = 0
         for c in connections:
@@ -198,18 +201,25 @@ class CallAudio:
             n = n + 1
         return "\n".join(lines) + "\n", n
 
-    def start_relay277(self, key, is_outgoing, connections, on_state, iap=0, on_signal=None):
+    def start_relay_v7(self, key, is_outgoing, connections, on_state, iap=0, on_signal=None):
+        """Start tgcallaudio.exe for a Telegram call library 7.0.0 call
+        (docs/CALL-V7-SPEC.md): JSON signalling, ICE over the reflector,
+        DTLS client + SRTP. Same callbacks as start_relay277."""
+        return self.start_relay277(key, is_outgoing, connections, on_state, iap, on_signal, "700")
+
+    def start_relay277(self, key, is_outgoing, connections, on_state, iap=0, on_signal=None, ver="277"):
         """Start tgcallaudio.exe in v277 mode (calls with official apps).
         on_state(name) as start_relay; on_signal(data) gets every signalling
         blob the helper wants sent with phone.sendSignalingData."""
         self.stop()
-        text, n = self.relay_config277(key, is_outgoing, connections, tgcrypto.random_bytes(56))
+        text, n = self.relay_config277(key, is_outgoing, connections, tgcrypto.random_bytes(56), ver)
         if iap:
             text = text + "iap=%d\n" % iap
         self.on_state = on_state
         self.on_signal = on_signal
         self.relay = 1
         self.v277 = 1
+        self.ver = ver
         self.helper_ready = 0
         self.sig_queue = []
         self.state = ""
@@ -330,6 +340,14 @@ class CallAudio:
                     except:
                         self.errors = self.errors + 1
                         self.last_error = u"on_signal: " + unicode(str(sys.exc_info()[1]), "latin-1")
+            elif data[:2] == "E ":
+                # a 7.0.0 session event for retrotele_log (signalling, ICE, DTLS, SRTP)
+                cb = self.on_event
+                if cb is not None:
+                    try:
+                        cb(data[2:])
+                    except:
+                        self.errors = self.errors + 1
             elif data[:2] == "S ":
                 if data[2:].strip() == "ready":
                     self._helper_ready()

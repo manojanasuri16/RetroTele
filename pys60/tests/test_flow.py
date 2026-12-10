@@ -1034,6 +1034,21 @@ del app.call_signaling
 # early signalling is kept until the helper exists, then handed over in order
 import callaudio_fake
 retrotele.tgui.AUDIO_FACTORY = callaudio_fake.CallAudio
+# 7.0.0 (0.21.0): the helper starts in v7 mode, early signalling is handed over, its blobs are
+# sent with phone.sendSignalingData and its session events go to the log
+app.call_signaling("v7e1")
+app.client.set_call_version("7.0.0")
+assert app.client.protocol_for(cs277)["library_versions"] == ["7.0.0"]
+app.call_ready(cs277)
+f7 = callaudio_fake.CallAudio.instances[-1]
+assert f7.ver == "700" and f7.signals == ["v7e1"], (getattr(f7, "ver", None), f7.signals)
+assert f7.on_event is not None and app.audio_state == "connecting", app.audio_state
+f7.on_event("t=812 DTLS DONE in 190 ms")
+f7.on_signal("out7")
+assert state["sigs"][-1] == (4242, "out7"), state["sigs"]
+app.stop_call_audio()
+# relay config line for the helper
+assert callaudio.CallAudio().relay_config277("K" * 256, 0, conns277, "r" * 56, "700")[0].split("\n")[0] == "ver=700"
 app.call_signaling("e1")
 app.call_signaling("e2")
 app.client.set_call_version("2.7.7")
@@ -1173,3 +1188,16 @@ assert not tgcall._state["on"]
 assert open(TMP + "/cache.bin").read()
 print "flow OK"
 shutil.rmtree(TMP)
+
+# 0.22.0: auto mode offers 7.0.0 + 2.7.7 and picks the engine from the server's choice
+c = app.client
+c.set_call_version("auto")
+assert c.CALL_PROTOCOL_AUTO["library_versions"] == ["7.0.0", "2.7.7"]
+for chosen, want in ((["2.7.7"], "2.7.7"), (["7.0.0"], "7.0.0")):
+    cs = c.new_call("u1", 1)
+    cs["kb"] = "\0" * 256
+    cs["fp"] = 0
+    c.call_connected(cs, {"protocol": {"library_versions": chosen}, "connections": []})
+    assert c.call_version == want, (chosen, c.call_version)
+    c.cs = None
+print "auto call version OK"

@@ -30,6 +30,10 @@ ls -la "$HERE/../pys60/native/retrotele_rscfix.exe"
 # tgopus.lib: the Opus codec (fixed point), linked into tgcall.pyd
 sh "$HERE/opus/build_opus.sh"
 
+# call7.lib: Telegram call library 7.0.0 (DTLS client, SRTP, JSON signalling, session), linked
+# into tgcallaudio.exe together with bearssl.lib (built by ../../retrotls: sh build.sh)
+sh "$HERE/call7/build.sh" symbian
+
 # tgcall.pyd: live audio and the Opus benchmark (Settings > Call test)
 cd "$HERE/tgcall/group"
 bldmake bldfiles >/dev/null 2>&1

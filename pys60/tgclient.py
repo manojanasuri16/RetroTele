@@ -1294,6 +1294,13 @@ class Client:
     CALL_PROTOCOL_277 = {"_": "phoneCallProtocol", "udp_p2p": 1, "udp_reflector": 1,
                          "min_layer": 65, "max_layer": 92, "library_versions": ["2.7.7"]}
 
+    CALL_PROTOCOL_V7 = {"_": "phoneCallProtocol", "udp_p2p": 1, "udp_reflector": 1,
+                        "min_layer": 65, "max_layer": 92, "library_versions": ["7.0.0"]}
+    CALL_PROTOCOL_AUTO = {"_": "phoneCallProtocol", "udp_p2p": 1, "udp_reflector": 1,
+                          "min_layer": 65, "max_layer": 92,
+                          "library_versions": ["7.0.0", "2.7.7"]}
+    V7_FLAG = "E:\\retrotele_v7.flag"
+
     def protocol_for(self, cs):
         """The phoneCallProtocol we announce for this call. In 'mimic' mode
         (experiment) we repeat what the peer announced, or the official apps'
@@ -1318,12 +1325,23 @@ class Client:
         return p
 
     def set_call_version(self, version):
-        """'2.4.4' (legacy, works with modded/old clients) or '2.7.7' (what
-        official apps accept; probe only: signalling, no audio yet)."""
-        if version == "mimic":
+        """'2.4.4' (legacy, works with modded/old clients), '2.7.7' (official
+        apps up to late 2026) or '7.0.0' (current Telegram Desktop; selected by
+        the flag file V7_FLAG)."""
+        self.call_mode = version
+        if version == "auto":
+            # default from 0.22.0: offer 7.0.0 and 2.7.7; call_connected picks the engine from
+            # the version the server chose (call_version becomes "7.0.0" or "2.7.7" per call)
+            self.call_protocol = self.CALL_PROTOCOL_AUTO
+            version = "7.0.0"
+        elif version == "mimic":
             self.call_protocol = self.CALL_PROTOCOL_277
         elif version == "2.7.7":
             self.call_protocol = self.CALL_PROTOCOL_277
+        elif version == "7.0.0":
+            # Telegram call library 7.0.0 (docs/CALL-V7-SPEC.md): tgcallaudio.exe in v7 mode
+            # (JSON signalling, ICE, DTLS client, SRTP); the peer's signalling is also logged here
+            self.call_protocol = self.CALL_PROTOCOL_V7
         else:
             self.call_protocol = self.CALL_PROTOCOL
         self.call_version = version
@@ -1530,6 +1548,14 @@ class Client:
                 x.get("_"), x.get("ip", ""), x.get("port", ""),
                 binascii.hexlify(x.get("peer_tag", "")), x.get("id", "")))
         self.log("call server protocol: %s" % str(c.get("protocol")))
+        if getattr(self, "call_mode", "") == "auto":
+            chosen = list((c.get("protocol") or {}).get("library_versions") or [])
+            if "7.0.0" in chosen:
+                self.call_version = "7.0.0"
+            elif "2.7.7" in chosen:
+                self.call_version = "2.7.7"
+            self.log("call engine %s (server chose %s)" % (self.call_version, str(chosen)))
+        self.log("call custom_parameters: %s" % str(c.get("custom_parameters")))
         if self.call_version == "mimic":
             # experiment calls only: the key lets the PC decode the peer's setup messages
             self.log("PROBE call key %s" % binascii.hexlify(cs["kb"]))
@@ -1805,6 +1831,12 @@ class Client:
             self.log("call signaling data: %d bytes" % len(data))
             if self.call_version == "mimic":
                 self.log("PROBE signaling %s" % binascii.hexlify(data))
+            if self.call_version == "7.0.0" and self.cs is not None and self.cs.get("kb"):
+                try:
+                    import v7probe
+                    self.log(v7probe.describe(self.cs["kb"], data))
+                except:
+                    self.log("v7 signal: decode failed %s" % str(sys.exc_info()[1]))
             cs = self.cs
             if (cs is not None and cs["id"] is not None and cs["id"] == x.get("phone_call_id")
                     and cs["state"] != "ended"):

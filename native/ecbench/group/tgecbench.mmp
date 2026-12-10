@@ -1,0 +1,17 @@
+// tgecbench.exe: DTLS/SRTP crypto timing for 7.0.0 calls (see ecbench.cpp), BearSSL from retrotls
+TARGET        tgecbench.exe
+TARGETTYPE    exe
+UID           0x0 0xE7A3D5EF
+CAPABILITY    None
+VENDORID      0
+EPOCSTACKSIZE 0x8000
+EPOCHEAPSIZE  0x10000 0x400000
+
+SYSTEMINCLUDE \epoc32\include \epoc32\include\libc
+USERINCLUDE   .. ..\..\..\..\retrotls\third_party\bearssl\inc
+
+SOURCEPATH    ..
+SOURCE        ecbench.cpp
+
+STATICLIBRARY bearssl.lib
+LIBRARY       euser.lib efsrv.lib hal.lib estlib.lib

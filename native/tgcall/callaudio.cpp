@@ -44,6 +44,7 @@
 extern "C" {
 #include "callproto.h"
 #include "c277_session.h"
+#include "c7_session.h"       /* Telegram call library 7.0.0 (DTLS-SRTP, JSON signalling), native/call7 */
 #include "c277_agc.h"
 #include <e32property.h>
 #include <bt_subscribe.h>     /* KPropertyKeyBluetoothGetPHYCount: connected Bluetooth links */
@@ -258,6 +259,7 @@ public:
         for (TInt i = 0; i < KSends; i++) delete iSends[i];
         delete [] (TUint8*)iCtx;
         delete [] (TUint8*)iS;
+        delete [] (TUint8*)iS7;
         delete [] iDnPcm;
         if (iUp) { iUp->Stop(); iUp->Close(); }
         if (iDn) { iDn->Stop(); iDn->Close(); }
@@ -492,7 +494,16 @@ public:
                 return EFalse;
             }
             if (n > 1 && aData[0] == 'G') {
-                if (iV277 && iS && iRelayOk) {
+                if (iV7 && iS7 && iRelayOk) {
+                    TInt e = c7_session_on_signaling(iS7, aData.Ptr() + 1, (u32)(n - 1), NowMs());
+                    iSigIn++;
+                    if (e != 0) {
+                        TBuf8<64> lb;
+                        lb.Format(_L8("v7: signalling in rejected %d (%d bytes)\n"), e, n - 1);
+                        Write(lb);
+                    }
+                    Drain7();
+                } else if (iV277 && iS && iRelayOk) {
                     TInt e = c277_session_on_signaling(iS, aData.Ptr() + 1, (u32)(n - 1), NowMs());
                     iSigIn++;
                     if (e != 0) { Check(_L8("Signaling"), e); }
@@ -897,6 +908,10 @@ public:
         iRelaySock.SetOpt(KSOSendBuf, KSOLSocket, 16384);
         iRelayRecv = new CRecv(*this, 1);
         if (!iRelayRecv) { Check(_L8("RelayAlloc"), KErrNoMemory); return; }
+        if (iV7) {
+            Setup7();
+            return;
+        }
         if (iV277) {
             Setup277();
             return;
@@ -946,6 +961,160 @@ public:
         SendStatus(_L8("ready"));
         Write(_L8("relay start v277\n"));
     }
+    // ---- v7 (Telegram call library 7.0.0) session: docs/CALL-V7-SPEC.md, native/call7
+    void Setup7()
+    {
+        iS7 = (c7_session*)new TUint8[c7_session_size()];
+        if (!iDnPcm) iDnPcm = new TInt16[KDnRing];
+        if (!iS7 || !iDnPcm) { Check(_L8("Sess7Alloc"), KErrNoMemory); return; }
+        Mem::FillZ(iS7, c7_session_size());
+        TUint32 unixNow = 0;
+        {
+            TTime now;
+            now.UniversalTime();
+            TTime epoch(TDateTime(1970, EJanuary, 0, 0, 0, 0, 0));
+            TTimeIntervalSeconds sec;
+            if (now.SecondsFrom(epoch, sec) == KErrNone) unixNow = (TUint32)sec.Int();
+        }
+        TInt t0 = NowUs();
+        TInt r = c7_session_init(iS7, iKey, iOut, iConn277, (u32)iNConn, iRnd, 56, unixNow, NowMs());
+        TInt us = NowUs() - t0;
+        Mem::FillZ(iKey, sizeof(iKey));
+        Mem::FillZ(iRnd, sizeof(iRnd));
+        iV7Dtls = -2;
+        iV7Srtp = 0;
+        {
+            TBuf8<128> b;
+            b.Format(_L8("step: v7 session init %d conns %d size %d cert+init %d ms\n"), r, iNConn,
+                     (TInt)c7_session_size(), us / 1000);
+            Write(b);
+            b.Format(_L8("init %d (out %d, conns %d, certificate made in %d ms)"), r, iOut, iNConn, us / 1000);
+            SendEvent(b);
+        }
+        FlushLog7();
+        if (r != C7_SESS_OK) { Check(_L8("Sess7Init"), r); iStatusName.Copy(_L8("failed")); SendStatus(iStatusName); return; }
+        iRelayRecv->Start(iRelaySock);
+        iRelayOk = ETrue;
+        iStatusName.Copy(_L8("connecting"));
+        SendStatus(iStatusName);
+        SendStatus(_L8("ready"));
+        Write(_L8("relay start v7\n"));
+    }
+    // a line for retrotele_log (Python prefixes "v7: ")
+    void SendEvent(const TDesC8& aText)
+    {
+        if (!iNetOk) return;
+        TBuf8<520> b;
+        b.Append(_L8("E "));
+        b.Append(aText.Left(512));
+        SendTo(iSock, iDest, b.Ptr(), b.Length());
+    }
+    TInt FreeSends()
+    {
+        TInt f = 0;
+        for (TInt i = 0; i < KSends; i++) if (iSends[i] && !iSends[i]->IsActive()) f++;
+        return f;
+    }
+    // the session's text log: all of it into the helper log, each line also to retrotele_log
+    // while enough send slots are free (media and signalling first)
+    void FlushLog7()
+    {
+        if (!iS7) return;
+        char buf[1024];
+        TInt guard = 0;
+        while (c7_session_log_pending(iS7) > 0 && guard++ < 16) {
+            u32 n = c7_session_log_take(iS7, buf, sizeof(buf));
+            TPtrC8 t((const TUint8*)buf, (TInt)n);
+            Write(t);
+            TInt pos = 0;
+            while (pos < t.Length()) {
+                TInt e = t.Mid(pos).Locate('\n');
+                TInt len = e < 0 ? t.Length() - pos : e;
+                if (len > 0 && FreeSends() >= 12) {
+                    TPtrC8 l = t.Mid(pos, len);
+                    if (l.Length() > 3 && l.Left(3) == _L8("v7 ")) l.Set(l.Mid(3));
+                    SendEvent(l);
+                }
+                pos += len + 1;
+            }
+        }
+    }
+    void Drain7()
+    {
+        if (!iS7) return;
+        TInt n = c7_session_out_n(iS7);
+        for (TInt i = 0; i < n; i++) {
+            c277_out_item* it = c7_session_out_item(iS7, i);
+            if (it->kind == C277_OUT_UDP) {
+                TInetAddr to(it->ip, (TUint)it->port);
+                SendTo(iRelaySock, to, it->data, (TInt)it->len);
+                iUdpTx++;
+            } else if (it->kind == C277_OUT_SIGNAL && iNetOk) {
+                TUint8 tmp[C277_OUT_MAX + 1];
+                tmp[0] = 'G';
+                Mem::Copy(tmp + 1, it->data, it->len);
+                SendTo(iSock, iDest, tmp, (TInt)it->len + 1);
+                iSigOut++;
+            }
+        }
+        c7_session_out_clear(iS7);
+        FlushLog7();
+    }
+    void Handle7(const TDesC8& aData, const TInetAddr& aFrom)
+    {
+        if (!iS7) return;
+        TInt t0 = NowUs();
+        c7_session_on_udp(iS7, aFrom.Address(), aFrom.Port(), aData.Ptr(), (u32)aData.Length(), NowMs());
+        TInt us = NowUs() - t0;
+        if (us > 30000) {
+            // DTLS crypto (ECDHE, ECDSA verify + sign) runs here once: log how long it blocked audio
+            TBuf8<80> b;
+            b.Format(_L8("v7: datagram handling took %d ms (DTLS crypto)\n"), us / 1000);
+            Write(b);
+            b.SetLength(b.Length() - 1);
+            SendEvent(b.Mid(4));
+        }
+        PollOpus277();
+        Drain7();
+    }
+    void Tick7()
+    {
+        if (!iS7) return;
+        KeepAlive277();
+        c7_session_tick(iS7, NowMs());
+        PollOpus277();
+        Drain7();
+        c7_stats st;
+        c7_session_stats(iS7, &st);
+        if (st.ice != iLastIce) {
+            TBuf8<48> b;
+            b.Format(_L8("event: ice %d -> %d\n"), iLastIce, st.ice);
+            Write(b);
+            iLastIce = st.ice;
+        }
+        if (st.dtls != iV7Dtls) {
+            TBuf8<64> b;
+            b.Format(_L8("event: dtls %d -> %d (error %d)\n"), iV7Dtls, st.dtls, st.dtls_error);
+            Write(b);
+            iV7Dtls = st.dtls;
+        }
+        if (!iEvRtp && st.rtp_rx > 0) { iEvRtp = ETrue; Write(_L8("event: first SRTP audio packet\n")); }
+        TBool conn = c7_session_connected(iS7) && c7_session_media_flowing(iS7, NowMs());
+        if (conn) iEverConn = ETrue;
+        TPtrC8 want(_L8("connecting"));
+        if (conn) want.Set(_L8("connected"));
+        else if (iEverConn) want.Set(_L8("reconnecting"));
+        else if (st.ice == C277_ICE_FAILED || st.dtls == 8 /* C7_ST_FAILED */) want.Set(_L8("failed"));
+        if (iStatusName != want) {
+            TBuf8<64> b;
+            b.Format(_L8("state %S -> %S\n"), &iStatusName, &want);
+            Write(b);
+            b.SetLength(b.Length() - 1);
+            SendEvent(b);
+            iStatusName.Copy(want);
+            SendStatus(iStatusName);
+        }
+    }
     void CapWrite(const TDesC8& aText)
     {
         _LIT(KVid, "E:\\retrotele_callvideo.txt");
@@ -991,12 +1160,13 @@ public:
     }
     void PollOpus277()
     {
-        if (!iDec || !iS) return;
+        if (!iDec || (!iS && !iS7)) return;
         for (TInt k = 0; k < 8; k++) {
             if (KDnRing - iDnCount < 960) break;       /* ring full: leave packets queued */
             TUint8 pkt[KOpusMax];
             u32 len = 0;
-            TInt r = c277_session_poll_opus(iS, pkt, sizeof(pkt), &len);
+            TInt r = iS7 ? c7_session_poll_opus(iS7, pkt, sizeof(pkt), &len)
+                         : c277_session_poll_opus(iS, pkt, sizeof(pkt), &len);
             if (r == C277_JB_EMPTY) break;
             TInt16 pcm[960];
             TInt n;
@@ -1193,7 +1363,11 @@ public:
             SendStatus(iStatusName);
         }
     }
-    TBool Media277() { return iV277 && iS && iRelayOk && c277_session_ice_connected(iS); }
+    TBool Media277()
+    {
+        if (iV7) return iS7 && iRelayOk && c7_session_connected(iS7);
+        return iV277 && iS && iRelayOk && c277_session_ice_connected(iS);
+    }
     // The microphone stopped delivering (Bluetooth headset connecting, a route change, the camera
     // starting: 0.15.0 logs show "sent" frozen and the other side ending the call ~20 s later):
     // keep sending encoded silence every 20 ms tick so the call stays up while the watchdog
@@ -1221,8 +1395,13 @@ public:
         iEncUs += NowUs() - t0;
         if (r > 0) {
             iEncFrames++;
-            if (c277_session_send_opus(iS, pkt, (u32)r, NowMs()) == C277_SESS_OK) iSentPkts++;
-            Drain277();
+            if (iS7) {
+                if (c7_session_send_opus(iS7, pkt, (u32)r, NowMs()) == C7_SESS_OK) iSentPkts++;
+                Drain7();
+            } else {
+                if (c277_session_send_opus(iS, pkt, (u32)r, NowMs()) == C277_SESS_OK) iSentPkts++;
+                Drain277();
+            }
         } else {
             Check(_L8("Encode"), r ? r : -1);
         }
@@ -1322,6 +1501,10 @@ public:
             if (len == 7 && l[0] == 'v' && l[1] == 'e' && l[2] == 'r' && l[3] == '=' &&
                 l[4] == '2' && l[5] == '7' && l[6] == '7') {
                 iV277 = ETrue;
+            } else if (len == 7 && l[0] == 'v' && l[1] == 'e' && l[2] == 'r' && l[3] == '=' &&
+                l[4] == '7' && l[5] == '0' && l[6] == '0') {
+                iV277 = ETrue;      /* the 2.7.7 audio path (Opus 60 ms, PCM ring, watchdogs) ... */
+                iV7 = ETrue;        /* ... with the 7.0.0 session (c7_session) underneath */
             } else if (len == 4 + 112 && l[0] == 'r' && l[1] == 'n' && l[2] == 'd' && l[3] == '=') {
                 haveRnd = ParseHex(l + 4, 112, iRnd);
             } else if (len > 2 && l[0] == 'c' && l[1] == '=' && iNConn < KMaxConn) {
@@ -1352,8 +1535,8 @@ public:
         Mem::FillZ((TUint8*)buf.Ptr(), 2048);   /* do not leave the key around */
         {
             TBuf8<64> lb;
-            lb.Format(_L8("cfg: parsed key=%d eps=%d conns=%d rnd=%d v277=%d\n"), haveKey, iNEp, iNConn,
-                      haveRnd, iV277);
+            lb.Format(_L8("cfg: parsed key=%d eps=%d conns=%d rnd=%d v277=%d v7=%d\n"), haveKey, iNEp, iNConn,
+                      haveRnd, iV277, iV7);
             Write(lb);
         }
         if (iV277) return haveKey && haveRnd && iNConn > 0;
@@ -1421,6 +1604,7 @@ public:
     }
     void HandleRelay(const TDesC8& aData, const TInetAddr& aFrom)
     {
+        if (iV7) { if (iRelayOk) Handle7(aData, aFrom); return; }
         if (iV277) { if (iRelayOk) Handle277(aData, aFrom); return; }
         if (!iRelayOk || !iCtx) return;
         TInt idx = FindEp(aFrom);
@@ -1600,6 +1784,7 @@ public:
     {
         if (!iRelayOk) return;
         if (iRelayRecv && !iRelayRecv->IsActive()) iRelayRecv->Start(iRelaySock);
+        if (iV7) { Tick7(); return; }
         if (iV277) { Tick277(); return; }
         TUint32 now = NowMs();
         if (iLocked < 0 && iPingsSent < KPingMax && (!iPingsSent || (TInt)(now - iLastPing) >= 500))
@@ -1802,6 +1987,46 @@ public:
         iTicks++;
         TInt avg = iEncFrames > iLastEnc ? iEncUs / (iEncFrames - iLastEnc) : 0;
         TBuf8<320> line;
+        if (iV7 && iS7) {
+            c7_stats st;
+            c7_session_stats(iS7, &st);
+            TBuf8<720> line7;
+            line7.Format(_L8("r %d ver 700 ice %d refl %d dtls %d err %d srtp %d setup %d/%d offer %d/%d ans %d cands %d/%d "
+                            "pt %d sig %d/%d/%d rtp tx %d rx %d sent %d recv %d lost %d plc %d underruns %d "
+                            "auth_fail %d replay %d rtcp_drop %d other %d/%d dtls_pk %d/%d sctp_b %d errors %d last %d\n"),
+                        iTicks, st.ice, st.refl_ready, st.dtls, st.dtls_error, st.srtp, st.setup_sent, st.peer_setup,
+                        st.offer_sent, st.offer_answered, st.answers_sent, st.cands_sent, st.peer_cands, st.peer_pt,
+                        (TInt)st.sig_tx, (TInt)st.sig_rx, (TInt)st.sig_bad, (TInt)st.rtp_tx, (TInt)st.rtp_rx,
+                        iSentPkts, iRecvPkts, iLostPkts, iPlcFrames, iUnderruns,
+                        (TInt)st.srtp_auth_fail, (TInt)st.srtp_replay, (TInt)st.rtcp_drop, (TInt)st.srtp_other,
+                        (TInt)st.other_drop, (TInt)st.dtls_tx, (TInt)st.dtls_rx, (TInt)st.dtls_app_rx, iErrors, iLast);
+            Write(line7);
+            MicWatchdog();
+            CheckBt();
+            {
+                TInt pi, ri, po, gd, gt, lim;
+                c277_agc_stats(&iAgc, &pi, &ri, &po, &gd, &gt, &lim);
+                TBuf8<200> ml;
+                ml.Format(_L8("mic %d peak %d rms %d out_peak %d boost %d frames %d silence_sent %d spk_peak %d route %d\n"),
+                          iTicks, pi, ri, po, iAgc.mode, iUpLastSec, iSilFrames, iPeakOut, iActualRoute);
+                Write(ml);
+                iLastSpkPeak = iPeakOut; iLastMicPeak = pi; iLastMicRms = ri;
+                iPeakIn = 0;
+                iPeakOut = 0;
+            }
+            if ((iTicks % 5) == 1) {
+                // a short summary in retrotele_log every 5 s
+                TBuf8<200> sl;
+                sl.Format(_L8("stats ice %d dtls %d srtp %d rtp tx %d rx %d auth_fail %d played %d lost %d sig_bad %d"),
+                          st.ice, st.dtls, st.srtp, (TInt)st.rtp_tx, (TInt)st.rtp_rx, (TInt)st.srtp_auth_fail,
+                          iRecvPkts, iLostPkts, (TInt)st.sig_bad);
+                SendEvent(sl);
+            }
+            if (iNetOk && iStatusName.Length()) SendStatus(iStatusName);
+            if (iNetOk) SendStatus(_L8("ready"));
+            if (iTicks >= iSeconds) CActiveScheduler::Stop();
+            return;
+        }
         if (iV277 && iS) {
             line.Format(_L8("r %d ver 277 ice %d refl %d sig_acked %d media %d sent %d recv %d lost %d "
                             "plc %d underruns %d sigq %d errors %d last %d\n"),
@@ -1957,6 +2182,10 @@ private:
     TBool iBtProcOpen, iBtReady, iBtUnavailable;
     TInt iBtStarts, iBtWant, iBtOut;
     TInt iBtCombo, iBtStage, iBtReqAt, iOpenAt, iReopenTries, iLastSpkPeak, iLastMicPeak, iLastMicRms;
+    // v7 (7.0.0)
+    TBool iV7;
+    c7_session* iS7;
+    TInt iV7Dtls, iV7Srtp;
     // v277
     TBool iV277;
     c277_session* iS;
