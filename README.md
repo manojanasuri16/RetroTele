@@ -6,7 +6,7 @@ Modern Symbian Telegram apps such as Symbigram need Qt Quick Components (Symbian
 
 ![RetroTele screens](docs/screenshots.png)
 
-## Status (0.19.3)
+## Status (0.22.0)
 
 Tested on a real Nokia N79 (marked *N79* below; the 0.19.3 reaction, typing, presence and saving
 changes still need a run on the phone, their log lines are in `E:\retrotele_log.txt`):
@@ -14,7 +14,7 @@ changes still need a run on the phone, their log lines are in `E:\retrotele_log.
 - chats: log in (incl. two-step password), read, write, reply, edit, delete, forward, pictures, files, music, emoji (N79)
 - search in chats, polls and bot buttons (N79)
 - reactions, typing indicators, the Archived entry at the top of All, copy text (to check on 0.19.3)
-- Telegram voice calls with the official apps (call library 2.7.7), both directions (N79)
+- Telegram voice calls with current official apps: Telegram Desktop 7.2.9 over call library 7.0.0, both directions, clear audio, handshake about 0.45 s (N79, 0.22.0). Older apps still use 2.7.7 (N79). Not tested on the N82 yet
 - video calls: our camera video to the other side, and the other person's video on our screen (software H.264 decoder), in either order (N79)
 - sound through the **phone speaker** or the **phone earpiece**, with the **phone's own microphone**; mic boost in calls (Settings), mute, call options (N79)
 
@@ -24,7 +24,7 @@ Not supported yet / known issues:
 - **Bluetooth and wired headsets in calls.** They are ignored: calls always use the phone microphone and the phone speaker or earpiece (key 2 toggles); RetroTele asks the phone to keep the call audio on its own speaker/earpiece even when a headset is connected. (Modern earbuds such as the Galaxy Buds 2 Pro connect to the N79 for music (A2DP) only. An experimental Bluetooth routing exists behind a config flag, see docs/CALL-277-SPEC.md.)
 - The other person's video above 240x480 is not shown until their app steps down (usually within seconds).
 - The other person's video can be choppy at times (software decoding next to our camera and the call audio).
-- Video needs the 2.7.7 call library (Settings > Call version).
+- Video needs the 2.7.7 call library (Settings > Call version). The 7.0.0 path is voice only, so video calls need an app that still speaks 2.7.7.
 - If call audio ever stays silent, restart the phone (the Nokia VoIP audio service can get stuck).
 
 ## Requirements: a hacked (unlocked) phone
@@ -60,7 +60,7 @@ If it isn't on, the install fails with **"Update error"** or **"requested applic
 - **Copy text** from the message menu, then *Paste* it in the message box (this Python has no system clipboard), and the folder tabs show how many chats are unread
 - Search your chats and contacts, or open any @username
 - **Call** a contact's phone number as a normal phone call
-- **Telegram voice calls** with the official Telegram apps (call library version 2.7.7), with full-duplex audio, and **send-only video** (your camera is sent to the other side, with a self-view; the other side's video isn't shown)
+- **Telegram voice calls** with the official Telegram apps: call library 7.0.0 (current apps, for example Telegram Desktop 7.2.9) or 2.7.7 (older apps), with full-duplex audio. **Send-only video** (your camera is sent to the other side, with a self-view; the other side's video isn't shown) needs 2.7.7
 - The chat list is cached, so it appears instantly when the app starts
 - **Profile** of any chat (Options > View profile, or right key in a chat): big photo, status, phone, username, bio or description, members, and Mute/Unmute
 - **Fast mode** (on by default): received data is decrypted but its SHA-256 integrity hash isn't checked, which makes loading 2-3x faster on the phone. Switch it off in Settings for the full check. Big packets are decrypted in slices so keys keep working meanwhile.
@@ -132,7 +132,7 @@ Like this app, both are Python for S60 1.4.5 apps that install to phone memory o
 
 One file, `RetroTele.sis`, installs everything except the Python for S60 1.4.5 runtime, which you install once yourself ([download](https://github.com/manojanasuri16/RetroArchive-files/releases/download/pys60-1.4.5-runtime/PythonForS60_1_4_5_3rdEd.sis)):
 
-- the app, the native crypto module, the call audio helper (Opus, full-duplex VoIP audio, Telegram call protocol 2.7.7), the video helpers (camera/H.264 encoder, the software H.264 decoder for the other person's video), the Bluetooth routing helper and the memory-card fix;
+- the app, the native crypto module, the call audio helper (Opus, full-duplex VoIP audio, Telegram call protocols 7.0.0 and 2.7.7), the video helpers (camera/H.264 encoder, the software H.264 decoder for the other person's video), the Bluetooth routing helper and the memory-card fix;
 - Nokia's **VoIP Audio Services** system component (needed for two-way call audio; (c) Nokia, from the S60 3rd Edition FP2 API Plug-In Pack), embedded unmodified (UID 0x10207b9e).
 
 The Nokia component belongs to its owner and is included only for convenience; if a rights holder asks, it will be removed from the package. An already-installed copy in the same version is kept by the installer. The phone hack (Open4All, see Requirements) is still needed: bundling cannot grant the helpers' capabilities. Not bundled: the Python script shell (not needed). `pys60/build_sis.sh` builds it with `ensymble mergesis` (it also makes `RetroTele-app-only.sis`, for debugging only) and lists the embedded packages with `tools/sisinfo.py`.
@@ -148,6 +148,7 @@ Emoji images: [Twemoji](https://github.com/twitter/twemoji) by Twitter, Inc and 
 The reusable parts of RetroTele live in their own open-source repos (all MIT unless noted):
 
 - [telegram-call-engine-c](https://github.com/manojanasuri16/telegram-call-engine-c): the Telegram call engine (library 2.7.7) in portable C, with tests and the protocol notes.
+- [telegram-call7-c](https://github.com/manojanasuri16/telegram-call7-c): the Telegram call library 7.0.0 media plane (DTLS 1.2, SRTP, JSON signalling, call session) in portable C, built on the 2.7.7 engine's session and ICE code.
 - [mtproto-py22](https://github.com/manojanasuri16/mtproto-py22): MTProto 2.0, TL, 2FA SRP and the native crypto module for Python 2.2 / PyS60.
 - [opus-symbian-s60](https://github.com/manojanasuri16/opus-symbian-s60): Opus built for Symbian S60 3rd Edition, with the porting notes.
 - [symbian-s60v3-media-notes](https://github.com/manojanasuri16/symbian-s60v3-media-notes): N79 camera, H.264 and audio findings with the helper sources (needs a hacked phone).
