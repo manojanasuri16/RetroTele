@@ -398,6 +398,19 @@ public:
                    CVoIPDataBuffer::EStandard))) return;
         if (!Check(_L8("DnSetFormat"), iDn->SetFormat(EPCM16, iDnFmt))) return;
         Check(_L8("DnFmtObserver"), iDnFmt->SetObserver(*this));
+        {
+            RArray<TVoIPCodecFormat> fu, fd;
+            TInt eu = iFactory->GetSupportedUplinkFormats(fu);
+            TInt ed = iFactory->GetSupportedDownlinkFormats(fd);
+            TBuf8<200> fl;
+            fl.Format(_L8("diag: uplink formats err %d:"), eu);
+            for (TInt i = 0; i < fu.Count() && fl.Length() < 180; i++) fl.AppendFormat(_L8(" 0x%x"), (TInt)fu[i]);
+            fl.AppendFormat(_L8(" | downlink err %d:"), ed);
+            for (TInt i = 0; i < fd.Count() && fl.Length() < 190; i++) fl.AppendFormat(_L8(" 0x%x"), (TInt)fd[i]);
+            fl.Append('\n');
+            Write(fl);
+            fu.Close(); fd.Close();
+        }
         if (!Check(_L8("UpSetFormat"), iUp->SetFormat(EPCM16, iUpFmt))) return;
         Check(_L8("UpFmtObserver"), iUpFmt->SetObserver(*this));
         if (!Check(_L8("DnOpen"), iDn->Open(*this))) return;
@@ -1895,16 +1908,45 @@ public:
             TInt a = s[i] < 0 ? -s[i] : s[i];
             if (a > iPeakIn) iPeakIn = a;
         }
-        iLastUpMs = NowMs();
+        TInt nowUp = NowMs();
+        TInt nz = 0, rawPk = 0;
+        for (TInt i = 0; i < n / 2; i++) {
+            if (s[i]) nz++;
+            TInt a = s[i] < 0 ? -s[i] : s[i];
+            if (a > rawPk) rawPk = a;
+        }
+        iDiagNz += nz; iDiagSamples += n / 2;
+        if (rawPk > iDiagRawPk) iDiagRawPk = rawPk;
+        if (iLastUpMs && nowUp - iLastUpMs > iDiagMaxGap) iDiagMaxGap = nowUp - iLastUpMs;
+        if (iDiagBufs < 10) {
+            iDiagBufs++;
+            TBuf8<200> dl;
+            dl.Format(_L8("diag: up buf %d len %d max %d gap %d ms raw_peak %d nonzero %d first"),
+                      iDiagBufs, p.Length(), p.MaxLength(), iLastUpMs ? nowUp - iLastUpMs : -1, rawPk, nz);
+            for (TInt i = 0; i < 8 && i < n / 2; i++) dl.AppendFormat(_L8(" %d"), s[i]);
+            dl.AppendFormat(_L8(" v277 %d enc %d media %d muted %d\n"), iV277, iEnc ? 1 : 0, iV277 ? Media277() : -1, iMuted);
+            Write(dl);
+        }
+        iLastUpMs = nowUp;
         iUpFrames++;
         if (iUpBroken) { iUpBroken = EFalse; Write(_L8("audio: microphone delivers again\n")); }
         // mic boost (AGC + limiter) before Opus; the buffer is ours until BufferEmptied
         if (n >= 2 && n / 2 <= 960) c277_agc_process(&iAgc, (short*)p.Ptr(), n / 2);
         if (iV277) {
-            if (n >= KFrameBytes && iEnc && Media277() && !iMuted) {
-                Up277(s);
+            // FP1 (N95) delivers buffers that are not 320 bytes: assemble 20 ms frames
+            if (iUpLenMax == 0 || n < iUpLenMin) iUpLenMin = n;
+            if (n > iUpLenMax) iUpLenMax = n;
+            if (iEnc && Media277() && !iMuted) {
+                TInt k = 0;
+                while (k < n / 2) {
+                    TInt take = KFrameSamples - iUpFrmN;
+                    if (take > n / 2 - k) take = n / 2 - k;
+                    Mem::Copy(iUpFrm + iUpFrmN, s + k, take * 2);
+                    iUpFrmN += take; k += take;
+                    if (iUpFrmN == KFrameSamples) { iUpFrmN = 0; iDiagFrm++; Up277(iUpFrm); }
+                }
             } else {
-                iUpN = 0;
+                iUpN = 0; iUpFrmN = 0;
             }
         } else if (iRelayMode) {
             if (n >= KFrameBytes && iEnc && Connected() && !iMuted) {
@@ -2010,6 +2052,11 @@ public:
                 ml.Format(_L8("mic %d peak %d rms %d out_peak %d boost %d frames %d silence_sent %d spk_peak %d route %d\n"),
                           iTicks, pi, ri, po, iAgc.mode, iUpLastSec, iSilFrames, iPeakOut, iActualRoute);
                 Write(ml);
+                ml.Format(_L8("uplink bytes min %d max %d raw_peak %d nonzero %d/%d max_gap %d ms frames_to_enc %d\n"),
+                          iUpLenMin, iUpLenMax, iDiagRawPk, iDiagNz, iDiagSamples, iDiagMaxGap, iDiagFrm);
+                Write(ml);
+                iDiagRawPk = iDiagNz = iDiagSamples = iDiagMaxGap = iDiagFrm = 0;
+                iUpLenMin = 0x7fffffff; iUpLenMax = 0;
                 iLastSpkPeak = iPeakOut; iLastMicPeak = pi; iLastMicRms = ri;
                 iPeakIn = 0;
                 iPeakOut = 0;
@@ -2044,6 +2091,11 @@ public:
                 ml.Format(_L8("mic %d peak %d rms %d out_peak %d gain %d.%d dB boost %d gated %d limited %d frames %d silence_sent %d spk_peak %d route %d\n"),
                           iTicks, pi, ri, po, gd / 10, (gd < 0 ? -gd : gd) % 10, iAgc.mode, gt, lim, iUpLastSec, iSilFrames, iPeakOut, iActualRoute);
                 Write(ml);
+                ml.Format(_L8("uplink bytes min %d max %d raw_peak %d nonzero %d/%d max_gap %d ms frames_to_enc %d\n"),
+                          iUpLenMin, iUpLenMax, iDiagRawPk, iDiagNz, iDiagSamples, iDiagMaxGap, iDiagFrm);
+                Write(ml);
+                iDiagRawPk = iDiagNz = iDiagSamples = iDiagMaxGap = iDiagFrm = 0;
+                iUpLenMin = 0x7fffffff; iUpLenMax = 0;
                 iLastSpkPeak = iPeakOut; iLastMicPeak = pi; iLastMicRms = ri;
                 iPeakIn = 0;
                 iPeakOut = 0;
@@ -2143,6 +2195,11 @@ private:
     TInt16 iPcm60[KRelayFrame];
     TInt iPcmPos;
     TInt16 iUpAcc[KRelayFrame];
+    TInt16 iUpFrm[KFrameSamples];
+    TInt iUpFrmN;
+    TInt iUpLenMin;
+    TInt iUpLenMax;
+    TInt iDiagBufs, iDiagNz, iDiagSamples, iDiagRawPk, iDiagMaxGap, iDiagFrm;
     TInt iUpN;
     TInt iTicks;
     RFs iFs;
